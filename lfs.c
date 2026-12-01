@@ -2388,7 +2388,9 @@ fixmlist:;
                 }
             }
 
-            while (d->id >= d->m.count && d->m.split) {
+            // a removed file's handle stays null, don't move it to the tail
+            while (!lfs_pair_isnull(d->m.pair) &&
+                    d->id >= d->m.count && d->m.split) {
                 // we split and id is on tail now
                 if (lfs_pair_cmp(d->m.tail, lfs->root) != 0) {
                     d->id -= d->m.count;
