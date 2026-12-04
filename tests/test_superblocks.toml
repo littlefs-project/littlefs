@@ -70,6 +70,37 @@ code = '''
     lfs_mount(&lfs, cfg) => LFS_ERR_CORRUPT;
 '''
 
+# invalid mount, blocks 0/1 hold a valid metadata pair but no superblock
+# (e.g. stale metadata of another littlefs), with a known and an unknown
+# block_count
+[cases.test_superblocks_invalid_mount_no_superblock]
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+    lfs_mount(&lfs, cfg) => 0;
+    lfs_mkdir(&lfs, "d") => 0;
+    lfs_dir_t dir;
+    lfs_dir_open(&lfs, &dir, "d") => 0;
+    lfs_block_t pair[2] = {dir.m.pair[0], dir.m.pair[1]};
+    lfs_dir_close(&lfs, &dir) => 0;
+    lfs_unmount(&lfs) => 0;
+
+    // replace the superblock pair with the pair of "d"
+    uint8_t buffer[BLOCK_SIZE];
+    for (lfs_block_t i = 0; i < 2; i++) {
+        cfg->read(cfg, pair[i], 0, buffer, BLOCK_SIZE) => 0;
+        cfg->erase(cfg, i) => 0;
+        cfg->prog(cfg, i, 0, buffer, BLOCK_SIZE) => 0;
+    }
+
+    lfs_mount(&lfs, cfg) => LFS_ERR_INVAL;
+
+    memset(&lfs, 0, sizeof(lfs));
+    struct lfs_config tweaked_cfg = *cfg;
+    tweaked_cfg.block_count = 0;
+    lfs_mount(&lfs, &tweaked_cfg) => LFS_ERR_INVAL;
+'''
+
 # test we can read superblock info through lfs_fs_stat
 [cases.test_superblocks_stat]
 if = 'DISK_VERSION == 0'

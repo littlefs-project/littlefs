@@ -4630,6 +4630,14 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
         }
     }
 
+    // no superblock in the chain - not a littlefs (e.g. stale metadata of
+    // another one), and with block_count=0 there is no block_count either
+    if (lfs_pair_isnull(lfs->root)) {
+        LFS_ERROR("No superblock found");
+        err = LFS_ERR_INVAL;
+        goto cleanup;
+    }
+
     // update littlefs with gstate
     if (!lfs_gstate_iszero(&lfs->gstate)) {
         LFS_DEBUG("Found pending gstate 0x%08"PRIx32"%08"PRIx32"%08"PRIx32,
