@@ -118,6 +118,10 @@ static int lfs_bd_read(lfs_t *lfs,
                 rcache->off, rcache->buffer, rcache->size);
         LFS_ASSERT(err <= 0);
         if (err) {
+            // the block device reported this block as corrupted, so the
+            // contents of the buffer are undefined, drop the cache entry
+            // so we never mistake it for readable data
+            lfs_cache_drop(lfs, rcache);
             return err;
         }
     }
@@ -1126,9 +1130,14 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
         int err = lfs_bd_read(lfs,
                 NULL, &lfs->rcache, sizeof(revs[i]),
                 pair[i], 0, &revs[i], sizeof(revs[i]));
-        revs[i] = lfs_fromle32(revs[i]);
         if (err && err != LFS_ERR_CORRUPT) {
             return err;
+        }
+
+        // the buffer contents are only defined if the block device
+        // reported success
+        if (!err) {
+            revs[i] = lfs_fromle32(revs[i]);
         }
 
         if (err != LFS_ERR_CORRUPT &&
@@ -1830,9 +1839,16 @@ static int lfs_dir_alloc(lfs_t *lfs, lfs_mdir_t *dir) {
     int err = lfs_bd_read(lfs,
             NULL, &lfs->rcache, sizeof(dir->rev),
             dir->pair[0], 0, &dir->rev, sizeof(dir->rev));
-    dir->rev = lfs_fromle32(dir->rev);
     if (err && err != LFS_ERR_CORRUPT) {
         return err;
+    }
+
+    if (!err) {
+        dir->rev = lfs_fromle32(dir->rev);
+    } else {
+        // the buffer contents are undefined after LFS_ERR_CORRUPT,
+        // keep the revision zeroed for reproducibility
+        dir->rev = 0;
     }
 
     // to make sure we don't immediately evict, align the new revision count
@@ -2905,10 +2921,10 @@ static int lfs_ctz_find(lfs_t *lfs,
         int err = lfs_bd_read(lfs,
                 pcache, rcache, sizeof(head),
                 head, 4*skip, &head, sizeof(head));
-        head = lfs_fromle32(head);
         if (err) {
             return err;
         }
+        head = lfs_fromle32(head);
 
         current -= 1 << skip;
     }
@@ -2997,10 +3013,10 @@ static int lfs_ctz_extend(lfs_t *lfs,
                     err = lfs_bd_read(lfs,
                             NULL, rcache, sizeof(nhead),
                             nhead, 4*i, &nhead, sizeof(nhead));
-                    nhead = lfs_fromle32(nhead);
                     if (err) {
                         return err;
                     }
+                    nhead = lfs_fromle32(nhead);
                 }
             }
 
@@ -3043,11 +3059,11 @@ static int lfs_ctz_traverse(lfs_t *lfs,
         err = lfs_bd_read(lfs,
                 pcache, rcache, count*sizeof(head),
                 head, 0, &heads, count*sizeof(head));
-        heads[0] = lfs_fromle32(heads[0]);
-        heads[1] = lfs_fromle32(heads[1]);
         if (err) {
             return err;
         }
+        heads[0] = lfs_fromle32(heads[0]);
+        heads[1] = lfs_fromle32(heads[1]);
 
         for (int i = 0; i < count-1; i++) {
             err = cb(data, heads[i]);
