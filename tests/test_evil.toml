@@ -304,3 +304,63 @@ code = '''
     // test that mount fails gracefully
     lfs_mount(&lfs, cfg) => LFS_ERR_CORRUPT;
 '''
+
+[cases.test_evil_from_tag_on_disk]
+if = 'DISK_VERSION == 0'
+defines.FROM_TAG = ['LFS_FROM_USERATTRS', 'LFS_FROM_MOVE']
+in = "lfs.c"
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+
+    // craft a valid-CRC root block 0 containing an on-disk LFS_FROM_* tag
+    uint8_t blk[ERASE_SIZE];
+    memset(blk, 0xff, sizeof(blk));
+    uint32_t rev = lfs_tole32(10);
+    memcpy(blk, &rev, 4);
+    uint32_t crc = lfs_crc(0xffffffff, &rev, 4);
+    uint32_t off = 4;
+    lfs_tag_t ptag = 0xffffffff;
+
+    uint32_t disk_version = DISK_VERSION ? (uint32_t)DISK_VERSION : LFS_DISK_VERSION;
+    lfs_superblock_t sb = {
+        .version     = lfs_tole32(disk_version),
+        .block_size  = lfs_tole32(BLOCK_SIZE),
+        .block_count = lfs_tole32(BLOCK_COUNT),
+        .name_max    = lfs_tole32(LFS_NAME_MAX),
+        .file_max    = lfs_tole32(LFS_FILE_MAX),
+        .attr_max    = lfs_tole32(LFS_ATTR_MAX),
+    };
+    struct { lfs_tag_t tag; const void *data; uint32_t len; } entries[] = {
+        { LFS_MKTAG(LFS_TYPE_CREATE, 0, 0), NULL, 0 },
+        { LFS_MKTAG(LFS_TYPE_SUPERBLOCK, 0, 8), "littlefs", 8 },
+        { LFS_MKTAG(LFS_TYPE_INLINESTRUCT, 0, sizeof(sb)), &sb, sizeof(sb) },
+        { LFS_MKTAG(FROM_TAG, 0, 8), "12345678", 8 },
+    };
+    for (size_t i = 0; i < sizeof(entries)/sizeof(entries[0]); i++) {
+        lfs_tag_t raw = lfs_tobe32(entries[i].tag ^ ptag);
+        memcpy(blk + off, &raw, 4);
+        crc = lfs_crc(crc, &raw, 4);
+        if (entries[i].len > 0 && entries[i].data) {
+            memcpy(blk + off + 4, entries[i].data, entries[i].len);
+            crc = lfs_crc(crc, entries[i].data, entries[i].len);
+        }
+        off += 4 + entries[i].len;
+        ptag = entries[i].tag;
+    }
+    lfs_tag_t ccrc_tag = LFS_MKTAG(LFS_TYPE_CCRC, 0x3ff, 4);
+    lfs_tag_t raw_ccrc = lfs_tobe32(ccrc_tag ^ ptag);
+    memcpy(blk + off, &raw_ccrc, 4);
+    crc = lfs_crc(crc, &raw_ccrc, 4);
+    uint32_t dcrc = lfs_tole32(crc);
+    memcpy(blk + off + 4, &dcrc, 4);
+
+    cfg->erase(cfg, 0) => 0;
+    cfg->prog(cfg, 0, 0, blk, sizeof(blk)) => 0;
+
+    // mount succeeds, but compacting/traversing must reject on-disk LFS_FROM_*
+    // with LFS_ERR_CORRUPT instead of dereferencing &disk as a pointer
+    lfs_mount(&lfs, cfg) => 0;
+    lfs_mkdir(&lfs, "trigger_compact") => LFS_ERR_CORRUPT;
+    lfs_unmount(&lfs) => 0;
+'''
