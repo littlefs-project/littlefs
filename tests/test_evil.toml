@@ -304,3 +304,19 @@ code = '''
     // test that mount fails gracefully
     lfs_mount(&lfs, cfg) => LFS_ERR_CORRUPT;
 '''
+
+[cases.test_evil_pred_root_noent]
+in = "lfs.c"
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+    lfs_mount(&lfs, cfg) => 0;
+
+    // root {0, 1} has no predecessor; lfs_fs_pred must return LFS_ERR_NOENT
+    // rather than returning 0 with an uninitialized pdir
+    lfs_mdir_t pdir;
+    memset(&pdir, 0x33, sizeof(pdir));
+    lfs_fs_pred(&lfs, (lfs_block_t[2]){0, 1}, &pdir) => LFS_ERR_NOENT;
+
+    lfs_unmount(&lfs) => 0;
+'''

@@ -4819,13 +4819,13 @@ static int lfs_fs_pred(lfs_t *lfs,
             return LFS_ERR_CORRUPT;
         }
 
-        if (lfs_pair_cmp(pdir->tail, pair) == 0) {
-            return 0;
-        }
-
         int err = lfs_dir_fetch(lfs, pdir, pdir->tail);
         if (err) {
             return err;
+        }
+
+        if (lfs_pair_cmp(pdir->tail, pair) == 0) {
+            return 0;
         }
     }
 
