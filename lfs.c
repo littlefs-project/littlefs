@@ -959,7 +959,7 @@ static int lfs_dir_traverse(lfs_t *lfs,
             }
 
             if (lfs_tag_id(tmask) != 0) {
-                LFS_ASSERT(sp < LFS_DIR_TRAVERSE_DEPTH);
+                LFS_ASSERT(sp < LFS_DIR_TRAVERSE_DEPTH-1);
                 // recurse, scan for duplicates, and update tag based on
                 // creates/deletes
                 stack[sp] = (struct lfs_dir_traverse){
@@ -1000,9 +1000,11 @@ popped:
         }
 
         // handle special cases for mcu-side operations
-        if (lfs_tag_type3(tag) == LFS_FROM_NOOP) {
+        if ((tag & 0x80000000) && lfs_tag_type1(tag) == LFS_TYPE_FROM) {
+            return LFS_ERR_CORRUPT;
+        } else if (lfs_tag_type3(tag) == LFS_FROM_NOOP) {
             // do nothing
-        } else if (lfs_tag_type3(tag) == LFS_FROM_MOVE) {
+        } else if (!(tag & 0x80000000) && lfs_tag_type3(tag) == LFS_FROM_MOVE) {
             // Without this condition, lfs_dir_traverse can exhibit an
             // extremely expensive O(n^3) of nested loops when renaming.
             // This happens because lfs_dir_traverse tries to filter tags by
@@ -1022,6 +1024,8 @@ popped:
             if (cb == lfs_dir_traverse_filter) {
                 continue;
             }
+
+            LFS_ASSERT(sp < LFS_DIR_TRAVERSE_DEPTH-1);
 
             // recurse into move
             stack[sp] = (struct lfs_dir_traverse){
@@ -1053,7 +1057,8 @@ popped:
             begin = fromid;
             end = fromid+1;
             diff = toid-fromid+diff;
-        } else if (lfs_tag_type3(tag) == LFS_FROM_USERATTRS) {
+        } else if (!(tag & 0x80000000) &&
+                lfs_tag_type3(tag) == LFS_FROM_USERATTRS) {
             for (unsigned i = 0; i < lfs_tag_size(tag); i++) {
                 const struct lfs_attr *a = buffer;
                 res = cb(data, LFS_MKTAG(LFS_TYPE_USERATTR + a[i].type,
