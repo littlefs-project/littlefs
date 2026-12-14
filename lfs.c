@@ -2007,6 +2007,7 @@ static int lfs_dir_compact(lfs_t *lfs,
                     &dir->rev, sizeof(dir->rev));
             dir->rev = lfs_fromle32(dir->rev);
             if (err) {
+                lfs_cache_drop(lfs, &lfs->pcache);
                 if (err == LFS_ERR_CORRUPT) {
                     goto relocate;
                 }
@@ -2022,6 +2023,7 @@ static int lfs_dir_compact(lfs_t *lfs,
                     lfs_dir_commit_commit, &(struct lfs_dir_commit_commit){
                         lfs, &commit});
             if (err) {
+                lfs_cache_drop(lfs, &lfs->pcache);
                 if (err == LFS_ERR_CORRUPT) {
                     goto relocate;
                 }
@@ -2036,6 +2038,7 @@ static int lfs_dir_compact(lfs_t *lfs,
                         dir->tail);
                 lfs_pair_fromle32(dir->tail);
                 if (err) {
+                    lfs_cache_drop(lfs, &lfs->pcache);
                     if (err == LFS_ERR_CORRUPT) {
                         goto relocate;
                     }
@@ -2054,6 +2057,7 @@ static int lfs_dir_compact(lfs_t *lfs,
 
             err = lfs_dir_getgstate(lfs, dir, &delta);
             if (err) {
+                lfs_cache_drop(lfs, &lfs->pcache);
                 return err;
             }
 
@@ -2063,6 +2067,7 @@ static int lfs_dir_compact(lfs_t *lfs,
                         LFS_MKTAG(LFS_TYPE_MOVESTATE, 0x3ff,
                             sizeof(delta)), &delta);
                 if (err) {
+                    lfs_cache_drop(lfs, &lfs->pcache);
                     if (err == LFS_ERR_CORRUPT) {
                         goto relocate;
                     }
@@ -2073,6 +2078,7 @@ static int lfs_dir_compact(lfs_t *lfs,
             // complete commit with crc
             err = lfs_dir_commitcrc(lfs, &commit);
             if (err) {
+                lfs_cache_drop(lfs, &lfs->pcache);
                 if (err == LFS_ERR_CORRUPT) {
                     goto relocate;
                 }
@@ -2294,6 +2300,7 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
             if (err == LFS_ERR_NOSPC || err == LFS_ERR_CORRUPT) {
                 goto compact;
             }
+            lfs_cache_drop(lfs, &lfs->pcache);
             return err;
         }
 
@@ -2306,6 +2313,7 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
         if (!lfs_gstate_iszero(&delta)) {
             err = lfs_dir_getgstate(lfs, dir, &delta);
             if (err) {
+                lfs_cache_drop(lfs, &lfs->pcache);
                 return err;
             }
 
@@ -2317,6 +2325,7 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
                 if (err == LFS_ERR_NOSPC || err == LFS_ERR_CORRUPT) {
                     goto compact;
                 }
+                lfs_cache_drop(lfs, &lfs->pcache);
                 return err;
             }
         }
@@ -2327,6 +2336,7 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
             if (err == LFS_ERR_NOSPC || err == LFS_ERR_CORRUPT) {
                 goto compact;
             }
+            lfs_cache_drop(lfs, &lfs->pcache);
             return err;
         }
 

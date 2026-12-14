@@ -503,3 +503,35 @@ exhausted:
     assert(dev2 < 8);
 '''
 
+# verify pcache is dropped cleanly when metadata compaction/commit hits NOSPC
+[cases.test_exhaustion_pcache_recovery]
+if = 'BLOCK_COUNT >= 4 && ERASE_SIZE >= 256'
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+    lfs_mount(&lfs, cfg) => 0;
+
+    for (int i = 0; i < 64; i++) {
+        char name[64];
+        sprintf(name, "f%d_0123456789abcdef0123456789abcdef", i);
+        lfs_file_t f;
+        int err = lfs_file_open(&lfs, &f, name, LFS_O_RDWR | LFS_O_CREAT);
+        assert(err == 0 || err == LFS_ERR_NOSPC);
+        if (err == 0) {
+            lfs_file_close(&lfs, &f) => 0;
+        }
+        if (err == LFS_ERR_NOSPC) {
+            break;
+        }
+    }
+
+    // subsequent write/open after NOSPC must not hit stale pcache assert
+    lfs_file_t f2;
+    int err2 = lfs_file_open(&lfs, &f2, "after_nospc", LFS_O_RDWR | LFS_O_CREAT);
+    assert(err2 == 0 || err2 == LFS_ERR_NOSPC);
+    if (err2 == 0) {
+        lfs_file_close(&lfs, &f2) => 0;
+    }
+
+    lfs_unmount(&lfs) => 0;
+'''
