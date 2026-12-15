@@ -308,49 +308,43 @@ code = '''
 # corrupted root rollback resurrecting an already-unlinked directory pair
 [cases.test_evil_resurrected_unlinked_dir]
 in = "lfs.c"
-defines.BLOCK_SIZE = 512
-defines.BLOCK_COUNT = 64
-defines.BLOCK_CYCLES = 17
-defines.CACHE_SIZE = 64
-defines.LOOKAHEAD_SIZE = 16
+if = 'BLOCK_CYCLES > 0'
 code = '''
     lfs_t lfs;
     lfs_format(&lfs, cfg) => 0;
     lfs_mount(&lfs, cfg) => 0;
+    lfs_mkdir(&lfs, "d") => 0;
 
-    // create and remove a directory so its metadata pair is unlinked
-    lfs_mkdir(&lfs, "d0") => 0;
-    lfs_remove(&lfs, "d0") => 0;
+    // record d's metadata pair
+    lfs_mdir_t mdir;
+    lfs_block_t pair[2];
+    lfs_dir_fetch(&lfs, &mdir, lfs.root) => 0;
+    lfs_dir_get(&lfs, &mdir,
+            LFS_MKTAG(0x7ff, 0x3ff, 0),
+            LFS_MKTAG(LFS_TYPE_DIRSTRUCT, 1, sizeof(pair)), pair)
+                => LFS_MKTAG(LFS_TYPE_DIRSTRUCT, 1, sizeof(pair));
 
-    // directly link a fake directory entry back to an unlinked pair in root
-    // by corrupting the newest root block after deorphaning
-    lfs_unmount(&lfs) => 0;
+    // remove d normally so its metadata pair is unlinked
+    lfs_remove(&lfs, "d") => 0;
 
-    // verify corrupting a rolled-back root does not assert on relocation
-    lfs_mount(&lfs, cfg) => 0;
-    lfs_mkdir(&lfs, "d1") => 0;
-    lfs_remove(&lfs, "d1") => 0;
-    lfs_unmount(&lfs) => 0;
+    // resurrect d's entry in root pointing to the already-unlinked pair
+    lfs_dir_fetch(&lfs, &mdir, lfs.root) => 0;
+    lfs_dir_commit(&lfs, &mdir, LFS_MKATTRS(
+            {LFS_MKTAG(LFS_TYPE_CREATE, 1, 0), NULL},
+            {LFS_MKTAG(LFS_TYPE_DIR, 1, 1), "d"},
+            {LFS_MKTAG(LFS_TYPE_DIRSTRUCT, 1, sizeof(pair)), pair})) => 0;
 
-    // corrupt block 1 revision to roll root back to prior state
-    uint8_t byte = 0;
-    cfg->read(cfg, 1, 0, &byte, 1) => 0;
-    byte &= 0x01;
-    cfg->prog(cfg, 1, 0, &byte, 1) => 0;
-
-    int err = lfs_mount(&lfs, cfg);
-    if (err == 0) {
-        for (int i = 0; i < 64; i++) {
-            lfs_file_t file;
-            err = lfs_file_open(&lfs, &file, "d1/f",
-                    LFS_O_RDWR | LFS_O_CREAT);
-            if (err == 0) {
-                err = lfs_file_close(&lfs, &file);
-            }
-            if (err == LFS_ERR_CORRUPT) {
-                break;
-            }
-        }
-        lfs_unmount(&lfs) => 0;
+    // force relocation of the resurrected unlinked directory; must return
+    // LFS_ERR_CORRUPT rather than asserting in lfs_dir_orphaningcommit
+    lfs_mdir_t d;
+    lfs_pair_fromle32(pair);
+    lfs_dir_fetch(&lfs, &d, pair) => 0;
+    d.erased = false;
+    d.off = cfg->block_size;
+    while (!lfs_dir_needsrelocation(&lfs, &d)) {
+        d.rev += 1;
     }
+    lfs_dir_orphaningcommit(&lfs, &d, LFS_MKATTRS(
+            {LFS_MKTAG(LFS_TYPE_REG, 0, 1), "f"})) => LFS_ERR_CORRUPT;
+    lfs_unmount(&lfs) => 0;
 '''
