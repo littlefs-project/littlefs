@@ -2504,6 +2504,17 @@ static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
         }
 
         bool hasparent = (tag != LFS_ERR_NOENT);
+        if (hasparent) {
+            // a corrupted or rolled-back parent can still reference a directory
+            // whose metadata pair was already unlinked from the metadata list;
+            // detect this before mutating parent or incrementing orphans
+            lfs_mdir_t pred;
+            int err = lfs_fs_pred(lfs, lpair, &pred);
+            if (err) {
+                return (err == LFS_ERR_NOENT) ? LFS_ERR_CORRUPT : err;
+            }
+        }
+
         if (tag != LFS_ERR_NOENT) {
             // note that if we have a parent, we must have a pred, so this will
             // always create an orphan
@@ -2552,7 +2563,9 @@ static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
         if (err && err != LFS_ERR_NOENT) {
             return err;
         }
-        LFS_ASSERT(!(hasparent && err == LFS_ERR_NOENT));
+        if (hasparent && err == LFS_ERR_NOENT) {
+            return LFS_ERR_CORRUPT;
+        }
 
         // if we can't find dir, it must be new
         if (err != LFS_ERR_NOENT) {

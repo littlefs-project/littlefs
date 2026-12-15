@@ -304,3 +304,47 @@ code = '''
     // test that mount fails gracefully
     lfs_mount(&lfs, cfg) => LFS_ERR_CORRUPT;
 '''
+
+# corrupted root rollback resurrecting an already-unlinked directory pair
+[cases.test_evil_resurrected_unlinked_dir]
+in = "lfs.c"
+if = 'BLOCK_CYCLES > 0'
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+    lfs_mount(&lfs, cfg) => 0;
+    lfs_mkdir(&lfs, "d") => 0;
+
+    // record d's metadata pair
+    lfs_mdir_t mdir;
+    lfs_block_t pair[2];
+    lfs_dir_fetch(&lfs, &mdir, lfs.root) => 0;
+    lfs_dir_get(&lfs, &mdir,
+            LFS_MKTAG(0x7ff, 0x3ff, 0),
+            LFS_MKTAG(LFS_TYPE_DIRSTRUCT, 1, sizeof(pair)), pair)
+                => LFS_MKTAG(LFS_TYPE_DIRSTRUCT, 1, sizeof(pair));
+
+    // remove d normally so its metadata pair is unlinked
+    lfs_remove(&lfs, "d") => 0;
+
+    // resurrect d's entry in root pointing to the already-unlinked pair
+    lfs_dir_fetch(&lfs, &mdir, lfs.root) => 0;
+    lfs_dir_commit(&lfs, &mdir, LFS_MKATTRS(
+            {LFS_MKTAG(LFS_TYPE_CREATE, 1, 0), NULL},
+            {LFS_MKTAG(LFS_TYPE_DIR, 1, 1), "d"},
+            {LFS_MKTAG(LFS_TYPE_DIRSTRUCT, 1, sizeof(pair)), pair})) => 0;
+
+    // force relocation of the resurrected unlinked directory; must return
+    // LFS_ERR_CORRUPT rather than asserting in lfs_dir_orphaningcommit
+    lfs_mdir_t d;
+    lfs_pair_fromle32(pair);
+    lfs_dir_fetch(&lfs, &d, pair) => 0;
+    d.erased = false;
+    d.off = cfg->block_size;
+    while (!lfs_dir_needsrelocation(&lfs, &d)) {
+        d.rev += 1;
+    }
+    lfs_dir_orphaningcommit(&lfs, &d, LFS_MKATTRS(
+            {LFS_MKTAG(LFS_TYPE_REG, 0, 1), "f"})) => LFS_ERR_CORRUPT;
+    lfs_unmount(&lfs) => 0;
+'''
