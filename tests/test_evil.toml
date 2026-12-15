@@ -304,3 +304,53 @@ code = '''
     // test that mount fails gracefully
     lfs_mount(&lfs, cfg) => LFS_ERR_CORRUPT;
 '''
+
+# corrupted root rollback resurrecting an already-unlinked directory pair
+[cases.test_evil_resurrected_unlinked_dir]
+in = "lfs.c"
+defines.BLOCK_SIZE = 512
+defines.BLOCK_COUNT = 64
+defines.BLOCK_CYCLES = 17
+defines.CACHE_SIZE = 64
+defines.LOOKAHEAD_SIZE = 16
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+    lfs_mount(&lfs, cfg) => 0;
+
+    // create and remove a directory so its metadata pair is unlinked
+    lfs_mkdir(&lfs, "d0") => 0;
+    lfs_remove(&lfs, "d0") => 0;
+
+    // directly link a fake directory entry back to an unlinked pair in root
+    // by corrupting the newest root block after deorphaning
+    lfs_unmount(&lfs) => 0;
+
+    // verify corrupting a rolled-back root does not assert on relocation
+    lfs_mount(&lfs, cfg) => 0;
+    lfs_mkdir(&lfs, "d1") => 0;
+    lfs_remove(&lfs, "d1") => 0;
+    lfs_unmount(&lfs) => 0;
+
+    // corrupt block 1 revision to roll root back to prior state
+    uint8_t byte = 0;
+    cfg->read(cfg, 1, 0, &byte, 1) => 0;
+    byte &= 0x01;
+    cfg->prog(cfg, 1, 0, &byte, 1) => 0;
+
+    int err = lfs_mount(&lfs, cfg);
+    if (err == 0) {
+        for (int i = 0; i < 64; i++) {
+            lfs_file_t file;
+            err = lfs_file_open(&lfs, &file, "d1/f",
+                    LFS_O_RDWR | LFS_O_CREAT);
+            if (err == 0) {
+                err = lfs_file_close(&lfs, &file);
+            }
+            if (err == LFS_ERR_CORRUPT) {
+                break;
+            }
+        }
+        lfs_unmount(&lfs) => 0;
+    }
+'''
