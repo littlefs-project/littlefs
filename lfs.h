@@ -764,6 +764,29 @@ int lfs_fs_gc(lfs_t *lfs);
 #endif
 
 #ifndef LFS_READONLY
+// Opportunistically prepare one free block for a future allocation
+//
+// On a mounted filesystem, call cb(data, block) with free logical blocks
+// from the current lookahead, in allocation order. Return 0 from cb to
+// skip a block unchanged, 1 after preparing it, or a negative error code.
+// The first nonzero result stops the search and is returned to the caller.
+//
+// The callback may erase only the offered block. It must finish all device
+// operations before returning, even on error, and must not reenter littlefs.
+// The filesystem lock, if configured, is held throughout the call.
+//
+// No block is reserved and the same block may be offered again. The normal
+// erase callback is still called on allocation. The device is responsible
+// for tracking and verifying any pre-erased blocks.
+//
+// Does not scan the filesystem or advance the allocator. Returns 0 if no
+// block was prepared, including when the lookahead is empty or a file or
+// directory is open. This does not indicate that the filesystem is full.
+// Returns LFS_ERR_INVAL if cb is NULL, or a negative error code on failure.
+int lfs_fs_preerase(lfs_t *lfs, int (*cb)(void*, lfs_block_t), void *data);
+#endif
+
+#ifndef LFS_READONLY
 // Grows the filesystem to a new size, updating the superblock with the new
 // block count.
 //
