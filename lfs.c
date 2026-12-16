@@ -118,6 +118,9 @@ static int lfs_bd_read(lfs_t *lfs,
                 rcache->off, rcache->buffer, rcache->size);
         LFS_ASSERT(err <= 0);
         if (err) {
+            // the cache is already tagged with this range, don't let a
+            // later read hit the stale buffer
+            lfs_cache_drop(lfs, rcache);
             return err;
         }
     }
