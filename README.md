@@ -113,6 +113,26 @@ All POSIX operations, such as remove and rename, are atomic, even in event
 of power-loss. Additionally, file updates are not actually committed to
 the filesystem until sync or close is called on the file.
 
+### Opportunistic pre-erasure
+
+On devices with slow erases, an application can call
+`lfs_fs_preerase(&lfs, prepare, data)` during idle time. littlefs offers
+free blocks from the current lookahead in allocation order. The callback
+can skip blocks it has already prepared by returning 0. After preparing
+one block it returns 1. A negative error stops the search.
+
+The callback must finish synchronously. A block number is valid for
+erasure only during that callback. No blocks are reserved. The lookahead
+may be empty just after mount. `lfs_fs_gc` can populate it separately,
+but may also perform other work.
+
+littlefs still calls the device's `erase` function before use. To avoid a
+second physical erase, the driver can keep a volatile hint and consume it
+on that call. Skip the erase only if the driver can verify that the block
+is safe to program. Otherwise perform the normal erase. Invalidate hints
+before programming and discard them on reset, remount or uncertain I/O.
+See [lfs.h](lfs.h) for the callback contract.
+
 ## Other notes
 
 Littlefs is written in C, and specifically should compile with any compiler

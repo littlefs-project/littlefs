@@ -5249,6 +5249,51 @@ static int lfs_fs_gc_(lfs_t *lfs) {
 #endif
 
 #ifndef LFS_READONLY
+static int lfs_fs_preerase_(lfs_t *lfs,
+        int (*cb)(void *data, lfs_block_t block), void *data) {
+    if (!cb) {
+        return LFS_ERR_INVAL;
+    }
+
+    // Only work on a quiescent filesystem. Don't trigger recovery or a scan.
+    if (lfs->mlist || lfs->pcache.block != LFS_BLOCK_NULL
+            || !lfs_gstate_iszero(&lfs->gstate)) {
+        return 0;
+    }
+
+    // Avoid ambiguous offsets if the 32-bit addition in
+    // lfs_alloc_lookahead can wrap for a block at or above start.
+    if (lfs->block_count > 0x80000000) {
+        return 0;
+    }
+
+    // lfs_alloc advances next without marking blocks it hands out. Only
+    // the unconsumed part of this scan can still identify free blocks.
+    for (lfs_size_t i = lfs->lookahead.next; i < lfs->lookahead.size; i++) {
+        if (lfs->lookahead.buffer[i / 8] & (1U << (i % 8))) {
+            continue;
+        }
+
+        lfs_block_t block = (lfs->lookahead.start + i) % lfs->block_count;
+        if (block < 2) {
+            continue;
+        }
+
+        int res = cb(data, block);
+        if (res) {
+            // Even a failed erase may have changed the device.
+            if (lfs->rcache.block == block) {
+                lfs_cache_drop(lfs, &lfs->rcache);
+            }
+            return res;
+        }
+    }
+
+    return 0;
+}
+#endif
+
+#ifndef LFS_READONLY
 #ifdef LFS_SHRINKNONRELOCATING
 static int lfs_shrink_checkblock(void *data, lfs_block_t block) {
     lfs_size_t threshold = *((lfs_size_t*)data);
@@ -5281,6 +5326,8 @@ static int lfs_fs_grow_(lfs_t *lfs, lfs_size_t block_count) {
 #endif
 
     lfs->block_count = block_count;
+    // A wrapped lookahead was mapped modulo the old block count.
+    lfs_alloc_drop(lfs);
 
     // fetch the root
     lfs_mdir_t root;
@@ -6506,6 +6553,23 @@ int lfs_fs_gc(lfs_t *lfs) {
     LFS_TRACE("lfs_fs_gc -> %d", err);
     LFS_UNLOCK(lfs->cfg);
     return err;
+}
+#endif
+
+#ifndef LFS_READONLY
+int lfs_fs_preerase(lfs_t *lfs, int (*cb)(void *, lfs_block_t), void *data) {
+    int err = LFS_LOCK(lfs->cfg);
+    if (err) {
+        return err;
+    }
+    LFS_TRACE("lfs_fs_preerase(%p, %p, %p)",
+            (void*)lfs, (void*)(uintptr_t)cb, data);
+
+    int res = lfs_fs_preerase_(lfs, cb, data);
+
+    LFS_TRACE("lfs_fs_preerase -> %d", res);
+    LFS_UNLOCK(lfs->cfg);
+    return res;
 }
 #endif
 

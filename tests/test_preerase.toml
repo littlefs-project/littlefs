@@ -1,0 +1,206 @@
+# Keep a separate map of reachable blocks for the callback to check.
+defines.ERASE_COUNT = 32
+code = '''
+struct preerase_state {
+    const struct lfs_config *cfg;
+    bool used[32];
+    unsigned calls;
+    unsigned skip;
+    lfs_block_t block;
+    int error;
+};
+
+static int preerase_mark(void *data, lfs_block_t block) {
+    struct preerase_state *s = data;
+    assert(block < 32);
+    s->used[block] = true;
+    return 0;
+}
+
+static int preerase_cb(void *data, lfs_block_t block) {
+    struct preerase_state *s = data;
+    assert(block >= 2 && block < 32);
+    assert(!s->used[block]);
+    s->block = block;
+    if (s->calls++ < s->skip) {
+        return 0;
+    }
+    int err = s->cfg->erase(s->cfg, block);
+    if (err) {
+        return err;
+    }
+    // Simulate failure after modifying the medium.
+    return s->error ? s->error : 1;
+}
+
+// Model a driver with a single volatile hint. The emulated device is
+// synchronous and no other writer can modify the block in this test.
+struct preerase_config {
+    struct lfs_config cfg;
+    lfs_block_t *hint;
+};
+
+static int preerase_erase(const struct lfs_config *cfg, lfs_block_t block) {
+    const struct preerase_config *c = (const struct preerase_config*)cfg;
+    if (*c->hint && *c->hint == block) {
+        *c->hint = 0;
+        return 0;
+    }
+    return lfs_emubd_erase(cfg, block);
+}
+'''
+
+[cases.test_preerase_callbacks]
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+    lfs_mount(&lfs, cfg) => 0;
+    struct preerase_state s = {.cfg = cfg};
+    lfs_fs_preerase(&lfs, NULL, NULL) => LFS_ERR_INVAL;
+    lfs_emubd_sio_t reads = lfs_emubd_readed(cfg);
+    lfs_fs_preerase(&lfs, preerase_cb, &s) => 0;
+    lfs_emubd_readed(cfg) => reads;
+    lfs_fs_gc(&lfs) => 0;
+    lfs_dir_t dir;
+    lfs_dir_open(&lfs, &dir, "/") => 0;
+    lfs_fs_preerase(&lfs, preerase_cb, &s) => 0;
+    lfs_dir_close(&lfs, &dir) => 0;
+    assert(s.calls == 0);
+
+    // An error must leave the same first candidate available.
+    s.error = LFS_ERR_IO;
+    lfs_fs_preerase(&lfs, preerase_cb, &s) => LFS_ERR_IO;
+    assert(s.calls == 1);
+    lfs_block_t first = s.block;
+
+    // Both failure and success must invalidate a matching read cache.
+    lfs.rcache.block = first;
+    lfs_fs_preerase(&lfs, preerase_cb, &s) => LFS_ERR_IO;
+    assert(s.calls == 2 && s.block == first && lfs.rcache.block != first);
+    lfs.rcache.block = first;
+    s.error = 0;
+    lfs_fs_preerase(&lfs, preerase_cb, &s) => 1;
+    assert(s.calls == 3 && s.block == first && lfs.rcache.block != first);
+
+    s.calls = 0;
+    s.skip = 1;
+    lfs_fs_preerase(&lfs, preerase_cb, &s) => 1;
+    assert(s.calls == 2 && s.block != first);
+    s.calls = 0;
+    s.skip = 32;
+    lfs_emubd_sio_t erased = lfs_emubd_erased(cfg);
+    lfs_fs_preerase(&lfs, preerase_cb, &s) => 0;
+    assert(s.calls == cfg->block_count - 2);
+    lfs_emubd_erased(cfg) => erased;
+    lfs_unmount(&lfs) => 0;
+'''
+
+[cases.test_preerase_driver]
+defines.INFER_BC = [false, true]
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+    struct preerase_state s = {.cfg = cfg};
+    struct preerase_config c = {.cfg = *cfg, .hint = &s.block};
+    c.cfg.erase = preerase_erase;
+    if (INFER_BC) {
+        c.cfg.block_count = 0;
+    }
+    lfs_mount(&lfs, &c.cfg) => 0;
+    lfs_fs_gc(&lfs) => 0;
+    lfs_emubd_sio_t erased = lfs_emubd_erased(cfg);
+    lfs_fs_preerase(&lfs, preerase_cb, &s) => 1;
+    assert(s.calls == 1 && s.block != 0);
+    lfs_emubd_erased(cfg) => erased + ERASE_SIZE;
+
+    // The next allocation should consume the hint through cfg->erase
+    // without another physical erase.
+    lfs_file_t file;
+    lfs_file_open(&lfs, &file, "f", LFS_O_WRONLY | LFS_O_CREAT) => 0;
+    uint8_t buf[BLOCK_SIZE];
+    memset(buf, 0x5a, sizeof(buf));
+    erased = lfs_emubd_erased(cfg);
+    lfs_file_write(&lfs, &file, buf, sizeof(buf)) => sizeof(buf);
+    assert(s.block == 0);
+    lfs_emubd_erased(cfg) => erased;
+    lfs_file_close(&lfs, &file) => 0;
+    lfs_unmount(&lfs) => 0;
+
+    lfs_mount(&lfs, cfg) => 0;
+    lfs_file_open(&lfs, &file, "f", LFS_O_RDONLY) => 0;
+    memset(buf, 0, sizeof(buf));
+    lfs_file_read(&lfs, &file, buf, sizeof(buf)) => sizeof(buf);
+    for (unsigned i = 0; i < sizeof(buf); i++) {
+        assert(buf[i] == 0x5a);
+    }
+    lfs_file_close(&lfs, &file) => 0;
+    lfs_unmount(&lfs) => 0;
+'''
+
+[cases.test_preerase_reuse]
+defines.LOOKAHEAD_SIZE = [1, 8]
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+    lfs_mount(&lfs, cfg) => 0;
+    unsigned prepared = 0;
+    for (unsigned i = 0; i < 64; i++) {
+        struct preerase_state s = {.cfg = cfg};
+        lfs_file_t file;
+        lfs_file_open(&lfs, &file, "f", LFS_O_WRONLY | LFS_O_CREAT
+                | LFS_O_TRUNC) => 0;
+        uint8_t buf[1024];
+        memset(buf, i, sizeof(buf));
+        lfs_file_write(&lfs, &file, buf, sizeof(buf)) => sizeof(buf);
+        lfs_fs_preerase(&lfs, preerase_cb, &s) => 0;
+        lfs_file_close(&lfs, &file) => 0;
+
+        lfs_fs_traverse(&lfs, preerase_mark, &s) => 0;
+        int res = lfs_fs_preerase(&lfs, preerase_cb, &s);
+        assert(res == 0 || res == 1);
+        prepared += res;
+        s.skip = 32;
+        s.calls = 0;
+        lfs_fs_preerase(&lfs, preerase_cb, &s) => 0;
+    }
+    assert(prepared > 0);
+    lfs_unmount(&lfs) => 0;
+    lfs_mount(&lfs, cfg) => 0;
+    struct preerase_state s = {.cfg = cfg};
+    lfs_fs_preerase(&lfs, preerase_cb, &s) => 0;
+    lfs_file_t file;
+    lfs_file_open(&lfs, &file, "f", LFS_O_RDONLY) => 0;
+    uint8_t buf[1024];
+    lfs_file_read(&lfs, &file, buf, sizeof(buf)) => sizeof(buf);
+    for (unsigned i = 0; i < sizeof(buf); i++) {
+        assert(buf[i] == 63);
+    }
+    lfs_file_close(&lfs, &file) => 0;
+    lfs_unmount(&lfs) => 0;
+'''
+
+[cases.test_preerase_grow]
+defines.BLOCK_COUNT = 16
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+    lfs_mount(&lfs, cfg) => 0;
+    lfs_fs_gc(&lfs) => 0;
+    struct preerase_state s = {.cfg = cfg};
+    lfs_fs_preerase(&lfs, preerase_cb, &s) => 1;
+    lfs_fs_grow(&lfs, ERASE_COUNT) => 0;
+    lfs_fs_preerase(&lfs, preerase_cb, &s) => 0;
+    assert(s.calls == 1);
+    lfs_fs_gc(&lfs) => 0;
+    s.calls = 0;
+    s.skip = 32;
+    lfs_fs_preerase(&lfs, preerase_cb, &s) => 0;
+    assert(s.calls == ERASE_COUNT - 2);
+#ifdef LFS_SHRINKNONRELOCATING
+    lfs_fs_grow(&lfs, BLOCK_COUNT) => 0;
+    s.calls = 0;
+    lfs_fs_preerase(&lfs, preerase_cb, &s) => 0;
+    assert(s.calls == 0);
+#endif
+    lfs_unmount(&lfs) => 0;
+'''
