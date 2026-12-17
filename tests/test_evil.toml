@@ -304,3 +304,103 @@ code = '''
     // test that mount fails gracefully
     lfs_mount(&lfs, cfg) => LFS_ERR_CORRUPT;
 '''
+
+[cases.test_evil_demove_unlinked_pair] # pending move pointing at unlinked metadata pair
+in = "lfs.c"
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+    lfs_mount(&lfs, cfg) => 0;
+    lfs_mkdir(&lfs, "child") => 0;
+    lfs_unmount(&lfs) => 0;
+
+    // grab child pair, then remove child so its old pair is unlinked
+    lfs_init(&lfs, cfg) => 0;
+    lfs_mdir_t root;
+    lfs_block_t child[2];
+    lfs_dir_fetch(&lfs, &root, (lfs_block_t[2]){0, 1}) => 0;
+    lfs_dir_get(&lfs, &root,
+            LFS_MKTAG(0x7ff, 0x3ff, 0),
+            LFS_MKTAG(LFS_TYPE_DIRSTRUCT, 1, sizeof(child)), child)
+                => LFS_MKTAG(LFS_TYPE_DIRSTRUCT, 1, sizeof(child));
+    lfs_pair_fromle32(child);
+    lfs_deinit(&lfs) => 0;
+
+    lfs_mount(&lfs, cfg) => 0;
+    lfs_remove(&lfs, "child") => 0;
+    lfs_unmount(&lfs) => 0;
+
+    // inject pending move gstate pointing at the unlinked child pair
+    lfs_init(&lfs, cfg) => 0;
+    lfs_dir_fetch(&lfs, &root, (lfs_block_t[2]){0, 1}) => 0;
+    lfs_mdir_t unlinked_before;
+    lfs_dir_fetch(&lfs, &unlinked_before, child) => 0;
+    lfs_fs_prepmove(&lfs, 0, child);
+    lfs_dir_commit(&lfs, &root, NULL, 0) => 0;
+    lfs_deinit(&lfs) => 0;
+
+    // mount succeeds, but demove must reject the unlinked pair without committing to it
+    lfs_mount(&lfs, cfg) => 0;
+    lfs_fs_mkconsistent(&lfs) => LFS_ERR_CORRUPT;
+    lfs_mkdir(&lfs, "after") => LFS_ERR_CORRUPT;
+    lfs_unmount(&lfs) => 0;
+
+    // verify unlinked pair revision was not modified
+    lfs_init(&lfs, cfg) => 0;
+    lfs_mdir_t unlinked_after;
+    lfs_dir_fetch(&lfs, &unlinked_after, child) => 0;
+    assert(unlinked_after.rev == unlinked_before.rev);
+    lfs_deinit(&lfs) => 0;
+'''
+
+[cases.test_evil_demove_invalid_id] # pending move with out-of-bounds move id
+in = "lfs.c"
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+    lfs_mount(&lfs, cfg) => 0;
+    lfs_mkdir(&lfs, "empty") => 0;
+    lfs_unmount(&lfs) => 0;
+
+    // locate empty child dir (count == 0)
+    lfs_init(&lfs, cfg) => 0;
+    lfs_mdir_t root;
+    lfs_block_t child[2];
+    lfs_dir_fetch(&lfs, &root, (lfs_block_t[2]){0, 1}) => 0;
+    lfs_dir_get(&lfs, &root,
+            LFS_MKTAG(0x7ff, 0x3ff, 0),
+            LFS_MKTAG(LFS_TYPE_DIRSTRUCT, 1, sizeof(child)), child)
+                => LFS_MKTAG(LFS_TYPE_DIRSTRUCT, 1, sizeof(child));
+    lfs_pair_fromle32(child);
+
+    // inject pending move targeting id 0 in empty dir (0 >= count)
+    lfs_fs_prepmove(&lfs, 0, child);
+    lfs_dir_commit(&lfs, &root, NULL, 0) => 0;
+    lfs_deinit(&lfs) => 0;
+
+    // demove must fail cleanly with LFS_ERR_CORRUPT instead of asserting dir->count > 0
+    lfs_mount(&lfs, cfg) => 0;
+    lfs_fs_mkconsistent(&lfs) => LFS_ERR_CORRUPT;
+    lfs_unmount(&lfs) => 0;
+'''
+
+[cases.test_evil_demove_invalid_tag] # pending move with unexpected gstate tag type
+in = "lfs.c"
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+
+    // inject pending move with non-DELETE type3
+    lfs_init(&lfs, cfg) => 0;
+    lfs_mdir_t root;
+    lfs_dir_fetch(&lfs, &root, (lfs_block_t[2]){0, 1}) => 0;
+    lfs.gstate.tag = LFS_MKTAG(LFS_TYPE_CREATE, 0, 0);
+    lfs.gstate.pair[0] = 0;
+    lfs.gstate.pair[1] = 1;
+    lfs_dir_commit(&lfs, &root, NULL, 0) => 0;
+    lfs_deinit(&lfs) => 0;
+
+    lfs_mount(&lfs, cfg) => 0;
+    lfs_fs_mkconsistent(&lfs) => LFS_ERR_CORRUPT;
+    lfs_unmount(&lfs) => 0;
+'''
