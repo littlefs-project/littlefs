@@ -4974,17 +4974,31 @@ static int lfs_fs_demove(lfs_t *lfs) {
 
     // no other gstate is supported at this time, so if we found something else
     // something most likely went wrong in gstate calculation
-    LFS_ASSERT(lfs_tag_type3(lfs->gdisk.tag) == LFS_TYPE_DELETE);
+    if (lfs_tag_type3(lfs->gdisk.tag) != LFS_TYPE_DELETE) {
+        return LFS_ERR_CORRUPT;
+    }
+
+    // make sure the move pair is actually part of the filesystem
+    lfs_mdir_t pdir;
+    int err = lfs_fs_pred(lfs, lfs->gdisk.pair, &pdir);
+    if (err) {
+        return (err == LFS_ERR_NOENT) ? LFS_ERR_CORRUPT : err;
+    }
 
     // fetch and delete the moved entry
     lfs_mdir_t movedir;
-    int err = lfs_dir_fetch(lfs, &movedir, lfs->gdisk.pair);
+    err = lfs_dir_fetch(lfs, &movedir, lfs->gdisk.pair);
     if (err) {
         return err;
     }
 
-    // prep gstate and delete move id
+    // check that the move id is valid before committing a delete
     uint16_t moveid = lfs_tag_id(lfs->gdisk.tag);
+    if (moveid >= movedir.count) {
+        return LFS_ERR_CORRUPT;
+    }
+
+    // prep gstate and delete move id
     lfs_fs_prepmove(lfs, 0x3ff, NULL);
     err = lfs_dir_commit(lfs, &movedir, LFS_MKATTRS(
             {LFS_MKTAG(LFS_TYPE_DELETE, moveid, 0), NULL}));
