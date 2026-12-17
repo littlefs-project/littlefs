@@ -258,3 +258,47 @@ code = '''
     lfs_format(&lfs, cfg) => LFS_ERR_NOSPC;
     lfs_mount(&lfs, cfg) => LFS_ERR_CORRUPT;
 '''
+
+# a failed read must not leave the read cache tagged with the failed range
+[cases.test_badblocks_read_error_rcache]
+in = 'lfs.c'
+defines.ERASE_CYCLES = 0xffffffff
+defines.BADBLOCK_BEHAVIOR = 'LFS_EMUBD_BADBLOCK_READERROR'
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+    lfs_mount(&lfs, cfg) => 0;
+
+    // fill two unused blocks with different patterns
+    uint8_t *buffer = malloc(BLOCK_SIZE);
+    for (lfs_block_t b = 2; b <= 3; b++) {
+        memset(buffer, (b == 2) ? 0xaa : 0x55, BLOCK_SIZE);
+        cfg->erase(cfg, b) => 0;
+        for (lfs_off_t off = 0; off < BLOCK_SIZE; off += PROG_SIZE) {
+            cfg->prog(cfg, b, off, &buffer[off], PROG_SIZE) => 0;
+        }
+    }
+
+    // load block 2 into the read cache
+    uint8_t data[READ_SIZE];
+    lfs_bd_read(&lfs, NULL, &lfs.rcache, BLOCK_SIZE,
+            2, 0, data, READ_SIZE) => 0;
+    assert(data[0] == 0xaa);
+
+    // reading block 3 fails
+    lfs_emubd_setwear(cfg, 3, 0xffffffff) => 0;
+    lfs_bd_read(&lfs, NULL, &lfs.rcache, BLOCK_SIZE,
+            3, 0, data, READ_SIZE) => LFS_ERR_CORRUPT;
+
+    // once the block reads again, the data must come from the device
+    lfs_emubd_setwear(cfg, 3, 0) => 0;
+    memset(data, 0, READ_SIZE);
+    lfs_bd_read(&lfs, NULL, &lfs.rcache, BLOCK_SIZE,
+            3, 0, data, READ_SIZE) => 0;
+    for (lfs_size_t i = 0; i < READ_SIZE; i++) {
+        assert(data[i] == 0x55);
+    }
+
+    free(buffer);
+    lfs_unmount(&lfs) => 0;
+'''
