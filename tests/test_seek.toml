@@ -400,6 +400,32 @@ code = '''
     lfs_unmount(&lfs) => 0;
 '''
 
+# append writes must start at EOF even if the file position is past it
+[cases.test_seek_append_past_eof]
+defines.INLINE_MAX = [0, -1]
+code = '''
+    lfs_t lfs;
+    lfs_format(&lfs, cfg) => 0;
+    lfs_mount(&lfs, cfg) => 0;
+    lfs_file_t file;
+    lfs_file_open(&lfs, &file, "kitty",
+            LFS_O_WRONLY | LFS_O_CREAT | LFS_O_APPEND) => 0;
+    lfs_file_write(&lfs, &file, "abc", 3) => 3;
+    lfs_file_seek(&lfs, &file, 2, LFS_SEEK_END) => 5;
+    lfs_file_write(&lfs, &file, "d", 1) => 1;
+    lfs_file_tell(&lfs, &file) => 4;
+    lfs_file_write(&lfs, &file, "e", 1) => 1;
+    lfs_file_close(&lfs, &file) => 0;
+
+    lfs_file_open(&lfs, &file, "kitty", LFS_O_RDONLY) => 0;
+    lfs_file_size(&lfs, &file) => 5;
+    uint8_t buffer[5];
+    lfs_file_read(&lfs, &file, buffer, 5) => 5;
+    memcmp(buffer, "abcde", 5) => 0;
+    lfs_file_close(&lfs, &file) => 0;
+    lfs_unmount(&lfs) => 0;
+'''
+
 # inline write and seek
 [cases.test_seek_inline_write]
 defines.SIZE = [2, 4, 128, 132]
