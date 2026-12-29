@@ -3673,8 +3673,8 @@ static lfs_ssize_t lfs_file_write_(lfs_t *lfs, lfs_file_t *file,
         }
     }
 
-    if ((file->flags & LFS_O_APPEND) && file->pos < file->ctz.size) {
-        file->pos = file->ctz.size;
+    if (file->flags & LFS_O_APPEND) {
+        file->pos = lfs_file_size_(lfs, file);
     }
 
     if (file->pos + size > lfs->file_max) {
