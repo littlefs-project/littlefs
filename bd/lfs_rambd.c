@@ -23,11 +23,19 @@ int lfs_rambd_create(const struct lfs_config *cfg,
     lfs_rambd_t *bd = cfg->context;
     bd->cfg = bdcfg;
 
+    // check for allocation size overflow
+    if (bd->cfg->erase_size > 0
+            && (size_t)bd->cfg->erase_count > SIZE_MAX / (size_t)bd->cfg->erase_size) {
+        LFS_RAMBD_TRACE("lfs_rambd_create -> %d", LFS_ERR_NOMEM);
+        return LFS_ERR_NOMEM;
+    }
+    size_t size = (size_t)bd->cfg->erase_size * (size_t)bd->cfg->erase_count;
+
     // allocate buffer?
     if (bd->cfg->buffer) {
         bd->buffer = bd->cfg->buffer;
     } else {
-        bd->buffer = lfs_malloc(bd->cfg->erase_size * bd->cfg->erase_count);
+        bd->buffer = lfs_malloc(size);
         if (!bd->buffer) {
             LFS_RAMBD_TRACE("lfs_rambd_create -> %d", LFS_ERR_NOMEM);
             return LFS_ERR_NOMEM;
@@ -35,7 +43,7 @@ int lfs_rambd_create(const struct lfs_config *cfg,
     }
 
     // zero for reproducibility
-    memset(bd->buffer, 0, bd->cfg->erase_size * bd->cfg->erase_count);
+    memset(bd->buffer, 0, size);
 
     LFS_RAMBD_TRACE("lfs_rambd_create -> %d", 0);
     return 0;
@@ -66,7 +74,7 @@ int lfs_rambd_read(const struct lfs_config *cfg, lfs_block_t block,
     LFS_ASSERT(off+size <= bd->cfg->erase_size);
 
     // read data
-    memcpy(buffer, &bd->buffer[block*bd->cfg->erase_size + off], size);
+    memcpy(buffer, &bd->buffer[(size_t)block*(size_t)bd->cfg->erase_size + off], size);
 
     LFS_RAMBD_TRACE("lfs_rambd_read -> %d", 0);
     return 0;
@@ -86,7 +94,7 @@ int lfs_rambd_prog(const struct lfs_config *cfg, lfs_block_t block,
     LFS_ASSERT(off+size <= bd->cfg->erase_size);
 
     // program data
-    memcpy(&bd->buffer[block*bd->cfg->erase_size + off], buffer, size);
+    memcpy(&bd->buffer[(size_t)block*(size_t)bd->cfg->erase_size + off], buffer, size);
 
     LFS_RAMBD_TRACE("lfs_rambd_prog -> %d", 0);
     return 0;
